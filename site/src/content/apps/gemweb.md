@@ -149,6 +149,10 @@ or any search URL with `%s` where the query goes.
 
 ## When pages misbehave
 
+If a page's web process quits, the tab says so and offers to reload it. If
+that's because a system update replaced WebKit while GemWeb was running, it
+says that instead: quit GemWeb and open it again.
+
 GemWeb keeps a short record of what its pages have been doing: loads,
 failures, requests that are slow, still waiting or given up on, crashed pages,
 ad filter changes, and the pages' own script errors and `console.error`

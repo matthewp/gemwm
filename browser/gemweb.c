@@ -83,6 +83,10 @@ struct tab {
 	bool typed;
 	guint record_timer;
 	char *failed; /* an address that didn't load, shown as an error page */
+	/* Its web process ended, and why; and the page it had, or was going
+	 * to: a notice stands in for it until a load starts. */
+	const char *crashed;
+	char *crashed_uri;
 	bool login;   /* the page has a login field */
 	bool reading; /* in Reader View */
 	bool reader_loading; /* the load starting is the reader's page */
@@ -103,6 +107,8 @@ struct tab {
 struct browser {
 	GtkWidget *window;
 	GtkWidget *tabbar, *toolbar, *buttons, *entry, *info, *stack;
+	GtkWidget *crash;      /* over the page, when its process has ended */
+	int crash_button[4];   /* its Reload: x, y, w, h (w 0: none) */
 	GPtrArray *tabs; /* struct tab * */
 	int active;
 	/* A tab being dragged along the bar: its index (or -1), where in it
@@ -228,6 +234,9 @@ static gboolean on_enter_fullscreen(WebKitWebView *view, struct tab *t);
 static gboolean on_leave_fullscreen(WebKitWebView *view, struct tab *t);
 static void ads_apply(struct tab *t);
 static void sync_info(struct browser *b);
+static void sync_crash(struct browser *b);
+static void tab_reload(struct tab *t, bool bypass_cache);
+static bool webkit_replaced(void);
 static gboolean on_script_dialog(WebKitWebView *view, WebKitScriptDialog *d,
 	struct tab *t);
 static char *site_of(const char *uri);
@@ -815,9 +824,9 @@ static void buttons_pressed(GtkGestureClick *gesture, int n_press,
 		} else if (gtk_event_controller_get_current_event_state(
 				GTK_EVENT_CONTROLLER(gesture)) & GDK_SHIFT_MASK) {
 			/* Shift: from the site, not the cache, as other browsers do. */
-			webkit_web_view_reload_bypass_cache(t->view);
+			tab_reload(t, true);
 		} else {
-			webkit_web_view_reload(t->view);
+			tab_reload(t, false);
 		}
 		break;
 	case 3:
@@ -896,6 +905,113 @@ static void sync_info(struct browser *b) {
 	gtk_widget_queue_draw(b->info);
 }
 
+/* ---- A page whose web process ended ------------------------------------- */
+
+/* Whether the WebKit this GemWeb runs on has since been replaced on disk
+ * (a system update). New web processes are started from disk, and those of
+ * another version can't talk to this one: they crash as they start, until
+ * GemWeb is quit and reopened. */
+static bool webkit_replaced(void) {
+	char *maps = NULL;
+	if (!g_file_get_contents("/proc/self/maps", &maps, NULL, NULL)) {
+		return false;
+	}
+	bool replaced = false;
+	char **lines = g_strsplit(maps, "\n", -1);
+	for (int i = 0; lines[i] != NULL && !replaced; i++) {
+		replaced = strstr(lines[i], "/libwebkitgtk-6.0.so") != NULL &&
+			g_str_has_suffix(lines[i], " (deleted)");
+	}
+	g_strfreev(lines);
+	g_free(maps);
+	return replaced;
+}
+
+/* Drawn by us, not as a page: a page would need a web process. */
+static void paint_crash(struct browser *b, cairo_t *cr, int w, int h) {
+	struct tab *t = active_tab(b);
+	int *r = b->crash_button;
+	r[0] = r[1] = r[2] = r[3] = 0;
+	if (t == NULL || t->crashed == NULL) {
+		return;
+	}
+	bool replaced = webkit_replaced();
+	const char *lines[] = {
+		replaced ? "WebKit was updated while GemWeb was running." : t->crashed,
+		replaced ? "Quit GemWeb and open it again to load pages." :
+			"Reload to try it again.",
+	};
+	int tw = 0;
+	for (guint i = 0; i < G_N_ELEMENTS(lines); i++) {
+		tw = MAX(tw, (int)text_width(cr, lines[i]));
+	}
+	int x = MAX(PAD, (w - (GEM_ALERT_ICON + 2 * PAD + tw)) / 2);
+	int y = MAX(PAD, h / 3 - GEM_ALERT_ICON / 2);
+	gem_alert_paint_icon(cr, GEM_ALERT_STOP, x, y);
+	black(cr);
+	x += GEM_ALERT_ICON + 2 * PAD;
+	for (guint i = 0; i < G_N_ELEMENTS(lines); i++) {
+		text(cr, lines[i], x, y + (int)i * 18, 18);
+	}
+	if (replaced) {
+		return; /* reloading can't help */
+	}
+	r[0] = x, r[1] = y + 36 + PAD;
+	r[2] = (int)text_width(cr, "Reload") + 4 * PAD, r[3] = BUTTON_H;
+	fill(cr, r[0], r[1], r[2], 2);
+	fill(cr, r[0], r[1] + r[3] - 2, r[2], 2);
+	fill(cr, r[0], r[1], 2, r[3]);
+	fill(cr, r[0] + r[2] - 2, r[1], 2, r[3]);
+	text(cr, "Reload", r[0] + 2 * PAD, r[1], BUTTON_H);
+}
+
+static void draw_crash(GtkDrawingArea *area, cairo_t *cr, int w, int h,
+		gpointer data) {
+	paint_pixelated(cr, w, h, paint_crash, data);
+}
+
+static void crash_pressed(GtkGestureClick *gesture, int n_press, double x,
+		double y, struct browser *b) {
+	struct tab *t = active_tab(b);
+	int *r = b->crash_button;
+	if (t != NULL && gtk_gesture_single_get_current_button(
+			GTK_GESTURE_SINGLE(gesture)) == GDK_BUTTON_PRIMARY &&
+			x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) {
+		tab_reload(t, false);
+	}
+}
+
+static void sync_crash(struct browser *b) {
+	struct tab *t = active_tab(b);
+	gtk_widget_set_visible(b->crash, t != NULL && t->crashed != NULL);
+	gtk_widget_queue_draw(b->crash);
+}
+
+/* Reloads the page. WebKit reloads only what had begun to show, so a page
+ * whose process ended before that is loaded afresh. */
+static void tab_reload(struct tab *t, bool bypass_cache) {
+	if (t->crashed != NULL && t->crashed_uri != NULL) {
+		WebKitBackForwardListItem *item =
+			webkit_back_forward_list_get_current_item(
+			webkit_web_view_get_back_forward_list(t->view));
+		if (strcmp(t->crashed_uri, "about:blank") == 0) {
+			webkit_web_view_load_html(t->view, shared.start_page,
+				"about:blank");
+			return;
+		}
+		if (item == NULL || g_strcmp0(t->crashed_uri,
+				webkit_back_forward_list_item_get_uri(item)) != 0) {
+			webkit_web_view_load_uri(t->view, t->crashed_uri);
+			return;
+		}
+	}
+	if (bypass_cache) {
+		webkit_web_view_reload_bypass_cache(t->view);
+	} else {
+		webkit_web_view_reload(t->view);
+	}
+}
+
 /* ---- Keeping the chrome in sync ----------------------------------------- */
 
 static bool entry_focused(struct browser *b) {
@@ -935,6 +1051,9 @@ static void sync_entry(struct browser *b) {
 		return;
 	}
 	const char *uri = webkit_web_view_get_uri(t->view);
+	if (t->crashed != NULL && (uri == NULL || uri[0] == '\0')) {
+		uri = t->crashed_uri; /* WebKit forgets it with the process */
+	}
 	set_entry(b, uri != NULL && strcmp(uri, "about:blank") != 0 ? uri : "");
 }
 
@@ -1086,6 +1205,7 @@ static void sync_all(struct browser *b) {
 	sync_entry(b);
 	sync_tabbar(b);
 	sync_key(b);
+	sync_crash(b);
 	report_scroll(b);
 	app_menu_update(b->menu);
 	gtk_widget_queue_draw(b->buttons);
@@ -1288,6 +1408,22 @@ static void on_web_process_terminated(WebKitWebView *view,
 		reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT ?
 		"out of memory" : "ended by GemWeb",
 		logged(t, webkit_web_view_get_uri(view)));
+	if (webkit_replaced()) {
+		load_debug("tab %u: WebKit was replaced on disk since GemWeb started",
+			t->id);
+	}
+	t->crashed = reason == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT ?
+		"This page used too much memory and was stopped." :
+		"This page's web process quit unexpectedly.";
+	const char *uri = webkit_web_view_get_uri(view);
+	if (uri != NULL && uri[0] != '\0') {
+		g_free(t->crashed_uri);
+		t->crashed_uri = g_strdup(uri);
+	}
+	if (t->browser != NULL && is_active(t)) {
+		sync_crash(t->browser);
+		sync_entry(t->browser);
+	}
 }
 
 static void on_responsive(WebKitWebView *view, GParamSpec *pspec,
@@ -1339,6 +1475,13 @@ static void on_load_changed(WebKitWebView *view, WebKitLoadEvent event,
 	}
 	if (event == WEBKIT_LOAD_STARTED || event == WEBKIT_LOAD_REDIRECTED) {
 		ads_apply(t);
+	}
+	if ((event == WEBKIT_LOAD_STARTED || event == WEBKIT_LOAD_COMMITTED) &&
+			t->crashed != NULL) {
+		t->crashed = NULL;
+		if (t->browser != NULL && is_active(t)) {
+			sync_crash(t->browser);
+		}
 	}
 	if (event == WEBKIT_LOAD_STARTED) {
 		/* Reading ends when anything but the reader's page loads. */
@@ -2061,6 +2204,7 @@ static void tab_free(gpointer data, GObject *view) {
 	}
 	g_free(t->recorded);
 	g_free(t->failed);
+	g_free(t->crashed_uri);
 	pending_clear(t);
 	g_hash_table_unref(t->pending);
 	g_queue_free_full(t->fetches, g_free);
@@ -3932,7 +4076,7 @@ static void ads_toggle(struct browser *b, bool here) {
 	}
 	ads_apply_all();
 	if (t != NULL && site != NULL) {
-		webkit_web_view_reload(t->view);
+		tab_reload(t, false);
 	}
 	g_free(site);
 	app_menu_update(b->menu);
@@ -4273,7 +4417,7 @@ static void ctx_run(struct browser *b, int index) {
 		webkit_web_view_go_forward(view);
 		break;
 	case CTX_RELOAD:
-		webkit_web_view_reload(view);
+		tab_reload(t, false);
 		break;
 	case CTX_READER:
 		reader_toggle(b);
@@ -4502,10 +4646,10 @@ static gboolean shortcut(GtkWidget *widget, GVariant *args, gpointer data) {
 		tab_select(b, (b->active + n - 1) % n);
 		break;
 	case ACT_RELOAD:
-		webkit_web_view_reload(t->view);
+		tab_reload(t, false);
 		break;
 	case ACT_HARD_RELOAD:
-		webkit_web_view_reload_bypass_cache(t->view);
+		tab_reload(t, true);
 		break;
 	case ACT_BACK:
 		webkit_web_view_go_back(t->view);
@@ -5032,7 +5176,12 @@ static struct browser *browser_new(GtkApplication *app) {
 	gtk_box_append(GTK_BOX(box), b->tabbar);
 	gtk_box_append(GTK_BOX(box), toolbar);
 	gtk_box_append(GTK_BOX(box), b->info);
-	gtk_box_append(GTK_BOX(box), b->stack);
+	GtkWidget *page = gtk_overlay_new();
+	gtk_overlay_set_child(GTK_OVERLAY(page), b->stack);
+	b->crash = pixel_area(b, 0, draw_crash, G_CALLBACK(crash_pressed));
+	gtk_widget_set_visible(b->crash, FALSE);
+	gtk_overlay_add_overlay(GTK_OVERLAY(page), b->crash);
+	gtk_box_append(GTK_BOX(box), page);
 	b->findbar = findbar_new(b);
 	gtk_box_append(GTK_BOX(box), b->findbar);
 
@@ -5267,10 +5416,13 @@ static char *debug_dump(GHashTable *states) {
 	fprintf(f, "GemWeb (pid %d), written %s, running %.1f hours\n",
 		(int)getpid(), written, (now - shared.started) / 3.6e9);
 	g_free(written);
-	fprintf(f, "WebKitGTK %u.%u.%u, GTK %u.%u.%u\n\n",
+	fprintf(f, "WebKitGTK %u.%u.%u, GTK %u.%u.%u\n",
 		webkit_get_major_version(), webkit_get_minor_version(),
 		webkit_get_micro_version(), gtk_get_major_version(),
 		gtk_get_minor_version(), gtk_get_micro_version());
+	fprintf(f, "%s\n", webkit_replaced() ? "WebKit was REPLACED ON DISK since "
+		"GemWeb started: new web processes won't work until it's reopened\n" :
+		"");
 	char *stamp = ads_stamp();
 	GStatBuf st;
 	char *age = g_stat(stamp, &st) == 0 ? g_strdup_printf("%.1f days ago",
@@ -5323,6 +5475,7 @@ static char *debug_dump(GHashTable *states) {
 				"filter %s\n", t->id, webkit_web_view_is_loading(t->view) ?
 				"LOADING" : "loaded",
 				webkit_web_view_get_estimated_load_progress(t->view) * 100,
+				t->crashed != NULL ? "ENDED (see the log)" :
 				webkit_web_view_get_is_web_process_responsive(t->view) ?
 				"responding" : "NOT RESPONDING", t->ads != NULL ? "on" : "off");
 			if (t->failed != NULL) {
@@ -5343,6 +5496,7 @@ static char *debug_dump(GHashTable *states) {
 				const char *state = g_hash_table_lookup(states,
 					GUINT_TO_POINTER(t->id));
 				fprintf(f, "    page: %s\n", state != NULL ? state :
+					t->crashed != NULL ? "GONE: its web process ended" :
 					"DIDN'T ANSWER (busy, hung or gone)");
 				fprintf(f, "    its own fetches and XHRs, last %u, oldest first:%s\n",
 					g_queue_get_length(t->fetches),
