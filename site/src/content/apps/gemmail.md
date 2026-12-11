@@ -1,6 +1,6 @@
 ---
 title: "GemMail"
-description: "Email over IMAP and SMTP, offline-first, with optional AI categories, a newsletter rack and a bills ledger."
+description: "Email over IMAP and SMTP, offline-first."
 kind: app
 icon: envelope
 command: "gemmail"
@@ -63,31 +63,6 @@ Shift+Delete forgets one until you send to it again.
 
 It learns every address you send to, and starts out knowing everyone in the To
 and Cc of your downloaded Sent mail, and who sent what you've answered.
-
-## AI categories
-
-With [AI](/docs/ai/) set up, GemMail can sort your mail into categories, like
-Bill, Newsletter or Shipping. It's off until you choose **Options >
-Categorize with AI**, since it sends the sender, subject and the start of each
-message to your AI provider. Messages are categorized in the background, a
-few at a time, with the progress in the status line; click a category under
-the folders to see only those.
-
-**Message > Categories...** puts messages in categories yourself: what you
-choose is kept, and your choices go to the model as examples. The categories,
-and what each is for, are in `~/.config/gemmail/categories`.
-
-## Newsletters and Bills
-
-**View > Views > Newsletters** shows your newsletter mail as a magazine rack:
-an icon for each publication, newest first, with how many issues you haven't
-read. The icons are the publications' own logos (BIMI, else the site's icon,
-else initials).
-
-**View > Views > Bills** shows your bills as a ledger, a month at a time: each
-bill's due date, payee, what it's for and the amount, read from the bill by
-AI, with each month's total and what's still unpaid. Tick a bill when you've
-paid it; one that pays itself shows **Auto**, and one past due, **Overdue**.
 
 ## Setting up
 

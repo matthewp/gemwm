@@ -2,10 +2,8 @@
  * GemMail's cache: see cache.h.
  */
 #include <glib/gstdio.h>
-#include <gmime/gmime.h>
 #include <string.h>
 #include <sqlite3.h>
-#include "bills.h"
 #include "cache.h"
 
 struct cache {
@@ -69,14 +67,6 @@ struct cache *cache_open(void) {
 			" mailbox TEXT, uid INTEGER, sender TEXT, subject TEXT,"
 			" date INTEGER, seen INTEGER, answered INTEGER, flagged INTEGER,"
 			" size INTEGER, PRIMARY KEY (mailbox, uid))");
-		exec(c, "CREATE TABLE IF NOT EXISTS categories ("
-			" mailbox TEXT, uid INTEGER, names TEXT, version TEXT,"
-			" manual INTEGER, changed INTEGER, PRIMARY KEY (mailbox, uid))");
-		exec(c, "CREATE TABLE IF NOT EXISTS bills ("
-			" mailbox TEXT, uid INTEGER, is_bill INTEGER, payee TEXT,"
-			" amount INTEGER, currency TEXT, due TEXT, period TEXT,"
-			" autopay INTEGER, paid INTEGER DEFAULT 0, version TEXT,"
-			" PRIMARY KEY (mailbox, uid))");
 	}
 	g_free(path);
 	return c;
@@ -189,12 +179,6 @@ static char *folder_dir(struct cache *c, const char *mailbox) {
 
 void cache_forget_folder(struct cache *c, const char *mailbox) {
 	sqlite3_stmt *s = prepare(c, "DELETE FROM messages WHERE mailbox = ?1");
-	bind_text(s, 1, mailbox);
-	run(s);
-	s = prepare(c, "DELETE FROM categories WHERE mailbox = ?1");
-	bind_text(s, 1, mailbox);
-	run(s);
-	s = prepare(c, "DELETE FROM bills WHERE mailbox = ?1");
 	bind_text(s, 1, mailbox);
 	run(s);
 	s = prepare(c, "DELETE FROM state WHERE mailbox = ?1");
@@ -395,18 +379,13 @@ void cache_remove(struct cache *c, const char *mailbox, guint32 uid) {
 		g_unlink(path);
 		g_free(path);
 	}
-	const char *tables[] = { "messages", "categories", "bills" };
-	for (size_t i = 0; i < G_N_ELEMENTS(tables); i++) {
-		char *sql = g_strdup_printf("DELETE FROM %s"
-			" WHERE mailbox = ?1 AND uid = ?2", tables[i]);
-		sqlite3_stmt *s = prepare(c, sql);
-		g_free(sql);
-		if (s != NULL) {
-			bind_text(s, 1, mailbox);
-			sqlite3_bind_int64(s, 2, uid);
-		}
-		run(s);
+	sqlite3_stmt *s = prepare(c, "DELETE FROM messages"
+		" WHERE mailbox = ?1 AND uid = ?2");
+	if (s != NULL) {
+		bind_text(s, 1, mailbox);
+		sqlite3_bind_int64(s, 2, uid);
 	}
+	run(s);
 }
 
 void cache_trim(struct cache *c, const char *mailbox, guint keep) {
@@ -415,295 +394,6 @@ void cache_trim(struct cache *c, const char *mailbox, guint keep) {
 		cache_remove(c, mailbox, g_array_index(uids, guint32, i));
 	}
 	g_array_free(uids, TRUE);
-}
-
-/* ---- Categories ----------------------------------------------------------- */
-
-static void categorised_free(gpointer p) {
-	struct categorised *k = p;
-	g_free(k->names);
-	g_free(k->version);
-	g_free(k);
-}
-
-GHashTable *cache_categorised(struct cache *c, const char *mailbox) {
-	GHashTable *t = g_hash_table_new_full(NULL, NULL, NULL, categorised_free);
-	sqlite3_stmt *s = prepare(c, "SELECT uid, names, version, manual"
-		" FROM categories WHERE mailbox = ?1");
-	if (s == NULL) {
-		return t;
-	}
-	bind_text(s, 1, mailbox);
-	while (sqlite3_step(s) == SQLITE_ROW) {
-		struct categorised *k = g_new0(struct categorised, 1);
-		k->names = g_strdup((const char *)sqlite3_column_text(s, 1));
-		k->version = g_strdup((const char *)sqlite3_column_text(s, 2));
-		k->manual = sqlite3_column_int(s, 3);
-		g_hash_table_insert(t, GUINT_TO_POINTER(sqlite3_column_int64(s, 0)), k);
-	}
-	sqlite3_finalize(s);
-	return t;
-}
-
-void cache_set_categorised(struct cache *c, const char *mailbox, guint32 uid,
-		const char *names, const char *version, bool manual) {
-	sqlite3_stmt *s = prepare(c, "INSERT OR REPLACE INTO categories"
-		" VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
-	if (s == NULL) {
-		return;
-	}
-	bind_text(s, 1, mailbox);
-	sqlite3_bind_int64(s, 2, uid);
-	bind_text(s, 3, names);
-	bind_text(s, 4, version);
-	sqlite3_bind_int(s, 5, manual);
-	sqlite3_bind_int64(s, 6, g_get_real_time() / G_USEC_PER_SEC);
-	run(s);
-}
-
-GPtrArray *cache_category_examples(struct cache *c, guint limit) {
-	GPtrArray *examples = g_ptr_array_new();
-	sqlite3_stmt *s = prepare(c, "SELECT m.sender, m.subject, k.names"
-		" FROM categories k JOIN messages m"
-		" ON m.mailbox = k.mailbox AND m.uid = k.uid"
-		" WHERE k.manual = 1 ORDER BY k.changed DESC LIMIT ?1");
-	if (s == NULL) {
-		return examples;
-	}
-	sqlite3_bind_int(s, 1, limit);
-	while (sqlite3_step(s) == SQLITE_ROW) {
-		struct example *e = g_new0(struct example, 1);
-		e->from = g_strdup((const char *)sqlite3_column_text(s, 0));
-		e->subject = g_strdup((const char *)sqlite3_column_text(s, 1));
-		e->names = g_strdup((const char *)sqlite3_column_text(s, 2));
-		g_ptr_array_add(examples, e);
-	}
-	sqlite3_finalize(s);
-	return examples;
-}
-
-void filed_free(gpointer p) {
-	struct filed *f = p;
-	g_free(f->mailbox);
-	g_free(f->s.from);
-	g_free(f->s.subject);
-	g_free(f);
-}
-
-GPtrArray *cache_in_category(struct cache *c, const char *name) {
-	GPtrArray *out = g_ptr_array_new_with_free_func(filed_free);
-	/* names is newline-separated: match it whole, at either end or between. */
-	sqlite3_stmt *s = prepare(c, "SELECT m.mailbox, m.uid, m.sender, m.subject,"
-		" m.date, m.seen, m.size FROM messages m JOIN categories k"
-		" ON k.mailbox = m.mailbox AND k.uid = m.uid"
-		" WHERE instr(char(10) || k.names || char(10), char(10) || ?1 || char(10))"
-		" > 0 ORDER BY m.date DESC");
-	if (s == NULL) {
-		return out;
-	}
-	bind_text(s, 1, name);
-	while (sqlite3_step(s) == SQLITE_ROW) {
-		struct filed *f = g_new0(struct filed, 1);
-		f->mailbox = g_strdup((const char *)sqlite3_column_text(s, 0));
-		f->s.uid = sqlite3_column_int64(s, 1);
-		f->s.from = g_strdup((const char *)sqlite3_column_text(s, 2));
-		f->s.subject = g_strdup((const char *)sqlite3_column_text(s, 3));
-		f->s.date = sqlite3_column_int64(s, 4);
-		f->s.seen = sqlite3_column_int(s, 5);
-		f->s.size = sqlite3_column_int(s, 6);
-		g_ptr_array_add(out, f);
-	}
-	sqlite3_finalize(s);
-	return out;
-}
-
-void ledger_entry_free(gpointer p) {
-	struct ledger_entry *e = p;
-	g_free(e->mailbox);
-	g_free(e->s.from);
-	g_free(e->s.subject);
-	g_free(e->payee);
-	g_free(e->currency);
-	g_free(e->due);
-	g_free(e->period);
-	g_free(e);
-}
-
-static char *column_text(sqlite3_stmt *s, int i) {
-	return g_strdup((const char *)sqlite3_column_text(s, i));
-}
-
-GPtrArray *cache_ledger(struct cache *c) {
-	GPtrArray *out = g_ptr_array_new_with_free_func(ledger_entry_free);
-	sqlite3_stmt *s = prepare(c, "SELECT m.mailbox, m.uid, m.sender, m.subject,"
-		" m.date, m.seen, b.payee, b.amount, b.currency, b.due, b.period,"
-		" b.autopay, b.paid, b.is_bill IS NOT NULL"
-		" FROM messages m JOIN categories k"
-		" ON k.mailbox = m.mailbox AND k.uid = m.uid"
-		" LEFT JOIN bills b ON b.mailbox = m.mailbox AND b.uid = m.uid"
-		" WHERE instr(char(10) || k.names || char(10), char(10) || 'Bill' ||"
-		" char(10)) > 0 AND (b.is_bill IS NULL OR b.is_bill = 1)"
-		" ORDER BY m.date DESC");
-	if (s == NULL) {
-		return out;
-	}
-	while (sqlite3_step(s) == SQLITE_ROW) {
-		struct ledger_entry *e = g_new0(struct ledger_entry, 1);
-		e->mailbox = column_text(s, 0);
-		e->s.uid = sqlite3_column_int64(s, 1);
-		e->s.from = column_text(s, 2);
-		e->s.subject = column_text(s, 3);
-		e->s.date = sqlite3_column_int64(s, 4);
-		e->s.seen = sqlite3_column_int(s, 5);
-		e->payee = column_text(s, 6);
-		e->amount = sqlite3_column_type(s, 7) == SQLITE_NULL ? -1 :
-			sqlite3_column_int64(s, 7);
-		e->currency = column_text(s, 8);
-		e->due = column_text(s, 9);
-		e->period = column_text(s, 10);
-		e->autopay = sqlite3_column_int(s, 11);
-		e->paid = sqlite3_column_int(s, 12);
-		e->read = sqlite3_column_int(s, 13);
-		g_ptr_array_add(out, e);
-	}
-	sqlite3_finalize(s);
-	return out;
-}
-
-GPtrArray *cache_bills_unread(struct cache *c, const char *version,
-		guint limit) {
-	GPtrArray *out = g_ptr_array_new_with_free_func(filed_free);
-	sqlite3_stmt *s = prepare(c, "SELECT m.mailbox, m.uid, m.sender, m.subject,"
-		" m.date FROM messages m JOIN categories k"
-		" ON k.mailbox = m.mailbox AND k.uid = m.uid"
-		" LEFT JOIN bills b ON b.mailbox = m.mailbox AND b.uid = m.uid"
-		" WHERE instr(char(10) || k.names || char(10), char(10) || 'Bill' ||"
-		" char(10)) > 0 AND (b.version IS NULL OR b.version != ?1)"
-		" ORDER BY m.date DESC");
-	if (s == NULL) {
-		return out;
-	}
-	bind_text(s, 1, version);
-	while (sqlite3_step(s) == SQLITE_ROW && out->len < limit) {
-		char *mailbox = column_text(s, 0);
-		guint32 uid = sqlite3_column_int64(s, 1);
-		if (!cache_has_body(c, mailbox, uid)) {
-			g_free(mailbox); /* not fetched yet: when it is */
-			continue;
-		}
-		struct filed *f = g_new0(struct filed, 1);
-		f->mailbox = mailbox;
-		f->s.uid = uid;
-		f->s.from = column_text(s, 2);
-		f->s.subject = column_text(s, 3);
-		f->s.date = sqlite3_column_int64(s, 4);
-		g_ptr_array_add(out, f);
-	}
-	sqlite3_finalize(s);
-	return out;
-}
-
-void cache_set_bill(struct cache *c, const char *mailbox, guint32 uid,
-		const struct bill *b, const char *version) {
-	/* What's read again replaces what was; whether it's paid stays. */
-	sqlite3_stmt *s = prepare(c, "INSERT INTO bills (mailbox, uid, is_bill,"
-		" payee, amount, currency, due, period, autopay, version)"
-		" VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
-		" ON CONFLICT (mailbox, uid) DO UPDATE SET is_bill = ?3, payee = ?4,"
-		" amount = ?5, currency = ?6, due = ?7, period = ?8, autopay = ?9,"
-		" version = ?10");
-	if (s == NULL) {
-		return;
-	}
-	bind_text(s, 1, mailbox);
-	sqlite3_bind_int64(s, 2, uid);
-	sqlite3_bind_int(s, 3, b->is_bill);
-	bind_text(s, 4, b->payee);
-	if (b->amount >= 0) {
-		sqlite3_bind_int64(s, 5, b->amount);
-	} else {
-		sqlite3_bind_null(s, 5);
-	}
-	bind_text(s, 6, b->currency);
-	bind_text(s, 7, b->due);
-	bind_text(s, 8, b->period);
-	sqlite3_bind_int(s, 9, b->autopay);
-	bind_text(s, 10, version);
-	run(s);
-}
-
-void cache_set_bill_paid(struct cache *c, const char *mailbox, guint32 uid,
-		bool paid) {
-	sqlite3_stmt *s = prepare(c, "UPDATE bills SET paid = ?3"
-		" WHERE mailbox = ?1 AND uid = ?2");
-	if (s == NULL) {
-		return;
-	}
-	bind_text(s, 1, mailbox);
-	sqlite3_bind_int64(s, 2, uid);
-	sqlite3_bind_int(s, 3, paid);
-	run(s);
-}
-
-/* The From header of a message file, unfolded; NULL if there's none. */
-static char *from_header(const char *text, gsize len) {
-	const char *end = text + len;
-	for (const char *line = text; line < end;) {
-		const char *nl = memchr(line, '\n', end - line);
-		const char *stop = nl != NULL ? nl : end;
-		if (stop == line || (stop == line + 1 && *line == '\r')) {
-			return NULL; /* the headers end */
-		}
-		if (g_ascii_strncasecmp(line, "From:", 5) == 0) {
-			GString *v = g_string_new_len(line + 5, stop - line - 5);
-			/* Continued on lines that start with space. */
-			while (nl != NULL && nl + 1 < end && (nl[1] == ' ' || nl[1] == '\t')) {
-				const char *next = memchr(nl + 1, '\n', end - nl - 1);
-				const char *nstop = next != NULL ? next : end;
-				g_string_append_len(v, nl + 1, nstop - nl - 1);
-				nl = next;
-			}
-			return g_string_free(v, FALSE);
-		}
-		line = nl != NULL ? nl + 1 : end;
-	}
-	return NULL;
-}
-
-char *cache_from_address(struct cache *c, const char *mailbox, guint32 uid) {
-	char *path = body_path(c, mailbox, uid);
-	if (path == NULL) {
-		return NULL;
-	}
-	/* Only the headers are wanted: the start of the file. */
-	char buf[16384];
-	FILE *f = g_fopen(path, "rb");
-	g_free(path);
-	if (f == NULL) {
-		return NULL;
-	}
-	size_t n = fread(buf, 1, sizeof buf, f);
-	fclose(f);
-	char *from = from_header(buf, n);
-	if (from == NULL) {
-		return NULL;
-	}
-	char *address = NULL;
-	InternetAddressList *list = internet_address_list_parse(NULL, from);
-	for (int i = 0; list != NULL && i < internet_address_list_length(list) &&
-			address == NULL; i++) {
-		InternetAddress *a = internet_address_list_get_address(list, i);
-		if (INTERNET_ADDRESS_IS_MAILBOX(a)) {
-			const char *addr = internet_address_mailbox_get_addr(
-				INTERNET_ADDRESS_MAILBOX(a));
-			address = addr != NULL ? g_ascii_strdown(addr, -1) : NULL;
-		}
-	}
-	if (list != NULL) {
-		g_object_unref(list);
-	}
-	g_free(from);
-	return address;
 }
 
 /* ---- Bodies ------------------------------------------------------------- */

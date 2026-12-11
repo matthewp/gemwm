@@ -867,62 +867,6 @@ only what's changed (new mail, what's gone, what's been read elsewhere:
 CONDSTORE, where the server has it). Without a connection, what's cached
 still reads. Deleting the folder only makes the next start slower.
 
-With AI (through Augur; see AI), GemMail can sort your mail into
-categories, like Bill, Newsletter or Shipping; a message can be in several.
-It's off until you choose **Options > Categorize with AI**, since it sends
-the sender, subject and the first part of each message's text to your AI
-provider. Then the newest messages of the folder you're looking at (the
-ones already downloaded to read offline) are categorized in the
-background, a few at a time: each row shows its categories, and they're
-listed under the folders with how many this folder has. Click one (or pick
-it in **View > Categories**) to see only those; click it again, or pick
-All Messages, for all. While it works, the right of the
-status line says how far it's got ("Categorizing: 8 of 20 done"), and a
-message still to be done has a dotted box where its categories will go;
-once done, a message with none is one no category fitted. If the AI
-can't be reached, the status line says why, and it tries again in five
-minutes.
-
-**Message > Categories...** puts the selected messages in categories
-yourself: what you choose is kept, never changed by AI, and your latest
-choices go to the model as examples. The categories, and what each is
-for, are in `~/.config/gemmail/categories` (written with defaults when you
-first turn it on): the descriptions are what the model goes by, so make
-them say what belongs there. Change them and mail is categorized again.
-
-Where Augur has a classifier (Typesafe's Jev: `classifier =` in a
-profile), it does the categorizing: each category a yes-or-no question
-about each message, answered with how likely it is, a message going in
-the categories it's at least 80% sure of. It's quick (about half a
-second a message) and cheap (a few thousandths of a cent). Which
-profile's classifier is Augur's business (`classify-profile =` under
-`[app org.gemwm.GemMail]` in its config). Without one, a chat model
-categorizes, a batch at a time, with your choices as examples;
-`model =` or `tier =` under `[Categories]` in the categories file picks
-it. GemMail finds out which it has when it starts categorizing, and
-switching between them categorizes again.
-
-**View > Views > Newsletters** (or Newsletters, under the folders) shows your
-Newsletter mail as a magazine rack, from every folder that's been
-categorized so far: an icon for each publication, newest first, with how
-many issues you haven't read. Open one for its issues, and an issue to read
-it, in its own folder, so Reply, Archive and the rest work as ever; Back
-(Esc) goes back to the rack. The icons are the publications' own logos:
-the one a domain publishes for its mail (BIMI), else its website's icon,
-else its initials. Only the sending domain is looked up, never anything
-from the message, and logos are kept in `~/.cache/gemmail/logos` (SVG
-ones need librsvg).
-
-**View > Views > Bills** shows your Bill mail as a ledger, a month at a time,
-newest first: each bill's due date, payee, what it's for and the amount,
-read from the bill by AI in the background (a few at a time, from mail
-already downloaded), and each month's total and what's still unpaid.
-Reminders of the same bill (same payee, due date and amount) are one row;
-mail that only confirms a payment is left out. Tick a bill's box (or
-press Space) when you've paid it; one that says it's paid automatically
-shows **Auto**, and one past due and unpaid, **Overdue**. Return or a
-double-click opens the bill, in its own folder.
-
 An HTML message runs no scripts and loads nothing from the web (no
 tracking pixels) until you press **Show Images**, for that message, or
 **Always for** its sender, which shows that address's images from then on
@@ -1222,11 +1166,10 @@ can do Wayland look for.
 
 ## AI
 
-GemWM's programs get AI from [Augur](https://github.com/matthewp/augur), a
-service any program on the session bus can ask: the providers, keys and
-models are set up in Augur's own config (`~/.config/augur/config`), not
-here. With Augur installed and set up, programs show their AI features;
-they ask Augur whether it's on.
+[Augur](https://github.com/matthewp/augur) is an AI service any program on
+the session bus can ask: the providers, keys and models are set up in its
+own config (`~/.config/augur/config`), not here. None of GemWM's own
+programs use it at present.
 
 To turn AI off for the whole session:
 

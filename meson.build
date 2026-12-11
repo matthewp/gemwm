@@ -185,25 +185,18 @@ endif
 etpan = dependency('libetpan', required: false)
 gmime = dependency('gmime-3.0', required: false)
 if etpan.found() and gmime.found() and webkit.found()
-	# Senders' logos for the Newsletters view: SVG ones (BIMI's) need
-	# librsvg; without it, only websites' icons.
-	rsvg = dependency('librsvg-2.0', required: false)
 	executable(
 		'gemmail',
 		['mail/gemmail.c', 'mail/account.c', 'mail/addresses.c', 'mail/cache.c',
-			'mail/bills.c', 'mail/categories.c', 'mail/flagview.c',
-			'mail/ledger.c', 'mail/logos.c',
-			'mail/magazine.c', 'mail/net.c',
+			'mail/flagview.c', 'mail/net.c',
 			'mail/imap.c', 'mail/message.c',
-			'lib/app-menu.c', 'lib/augur.c', 'lib/gem-alert.c', 'lib/gem-draw.c',
+			'lib/app-menu.c', 'lib/gem-alert.c', 'lib/gem-draw.c',
 			'lib/gem-file.c', 'lib/gem-print.c', 'lib/gem-ui.c',
 			'lib/gem-scrollbar.c', 'lib/passwords.c',
 			client_protocols],
 		dependencies: [etpan, gmime, webkit, dependency('gtk4'),
 			dependency('gtk4-unix-print'),
-			dependency('sqlite3'), dependency('json-glib-1.0'),
-			dependency('libsoup-3.0'), rsvg, wayland_client, cairo],
-		c_args: rsvg.found() ? ['-DHAVE_RSVG'] : [],
+			dependency('sqlite3'), wayland_client, cairo],
 		include_directories: 'lib',
 		install: true,
 	)

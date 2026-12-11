@@ -20,7 +20,6 @@ you write only what you change.
 | `/etc/gemwm/greeter.conf` | the [login screen](/docs/login-screen/)'s desktop |
 | `~/.config/gemweb/settings` | [GemWeb](/apps/gemweb/): home page, search, ad blocking, passwords, zoom |
 | `~/.config/gemmail/settings` | [GemMail](/apps/gemmail/): the account |
-| `~/.config/gemmail/categories` | GemMail's AI categories |
 | `~/.config/gemwrite/settings.ini` | [GemWrite](/apps/gemwrite/): your name, the spelling language |
 | `~/.config/foot/foot.ini` | the [terminal](/apps/terminal/): your own settings, under its theme |
 
